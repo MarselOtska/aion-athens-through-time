@@ -16,6 +16,9 @@ var failed := 0
 
 func run(m: Node) -> void:
 	main = m
+	# Real mouse or key use during the run would move the player off the marks.
+	get_viewport().set_disable_input(true)
+	main.player.ignore_devices = true
 	out_dir = ProjectSettings.globalize_path("res://test_output")
 	DirAccess.make_dir_recursive_absolute(out_dir)
 	main.story.start_play()
@@ -37,9 +40,11 @@ func run(m: Node) -> void:
 	await _until(func() -> bool: return main.wheel.state == W.State.IDLE, 12.0)
 	_check("era switched to 430 BCE", main.era == 1)
 	_check("collision recovery triggered inside the altar wall", main.wheel.last_recovery)
+	print("  player after recovery: ", main.player.global_position)
 	_check("player is clear of classical geometry", not main.wheel.is_blocked(main.player.global_position, 1))
 	_check("present-day layer hidden after transition", not main.district.modern.visible)
-	main.player.set_look(0.0, 0.05)
+	main.player.global_position = Vector3(0.6, 0.05, -11.0)
+	main.player.set_look(0.06, 0.06)
 	await _frames(30)
 	await _shot("03_classical")
 	stats = await _sample(120)
@@ -54,6 +59,7 @@ func run(m: Node) -> void:
 	main.story.toggle_camera()
 	await _frames(40)
 	await _shot("04_viewfinder_aligned")
+	print("  player at the mark: ", main.player.global_position, "  score ", main.story.match_score())
 	_check("viewfinder alignment over threshold", main.story.match_score() >= S.MATCH_THRESHOLD)
 	main.story.take_photo()
 	await _until(func() -> bool: return main.story.chapter_done, 3.0)
@@ -69,6 +75,16 @@ func run(m: Node) -> void:
 	_check("wheel turns back to the present", main.era == 0)
 	await _frames(30)
 	await _shot("06_back_to_present")
+	if "--closeups" in OS.get_cmdline_user_args():
+		for c: Array in [["10_bouzouki", Vector3(2.3, 0.05, -18.6), -0.2, -0.05, 0], ["11_shops", Vector3(1.0, 0.05, -22.0), 1.1, 0.0, 0],
+				["12_pigeons", Vector3(1.0, 0.05, -60.0), 0.0, -0.1, 0], ["13_kiosk", Vector3(0.0, 0.05, 2.0), -0.5, 0.0, 0],
+				["14_lyre", Vector3(2.3, 0.05, -18.6), -0.2, -0.05, 1], ["15_stoa", Vector3(-1.5, 0.05, -20.0), 1.0, 0.1, 1],
+				["16_potter", Vector3(5.6, 0.05, -20.5), -0.6, -0.05, 1], ["17_market", Vector3(0.5, 0.05, -44.0), 0.0, 0.05, 1]]:
+			main.apply_era_instant(c[4])
+			main.player.global_position = c[1]
+			main.player.set_look(c[2], c[3])
+			await _frames(30)
+			await _shot(c[0])
 
 	print("AUTOTEST %s: %d passed, %d failed" % ["PASS" if failed == 0 else "FAIL", passed, failed])
 	get_tree().quit(0 if failed == 0 else 1)
@@ -105,6 +121,9 @@ func _until(cond: Callable, timeout: float) -> void:
 
 
 func _sample(n: int) -> Array:
+	# Uncapped, and clear of the frame that wrote the last screenshot.
+	DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_DISABLED)
+	await _frames(20)
 	var total := 0.0
 	for i in n:
 		await get_tree().process_frame
@@ -112,4 +131,5 @@ func _sample(n: int) -> Array:
 	var fps := n / maxf(total, 0.0001)
 	var calls := RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_DRAW_CALLS_IN_FRAME)
 	var objs := RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_OBJECTS_IN_FRAME)
+	DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_ENABLED)
 	return [fps, calls, objs]

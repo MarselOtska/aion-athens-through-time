@@ -16,6 +16,7 @@ const VIEWFINDER_FOV := 50.0
 var head: Node3D
 var camera: Camera3D
 var input_enabled := false
+var ignore_devices := false  # set by the scripted playthrough
 var reduce_motion := false
 var viewfinder := false
 var look_sensitivity := 0.0022
@@ -66,7 +67,7 @@ func forward() -> Vector3:
 
 
 func _unhandled_input(event: InputEvent) -> void:
-	if not input_enabled:
+	if not input_enabled or ignore_devices:
 		return
 	if event is InputEventMouseMotion and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
 		var s := look_sensitivity * (0.6 if viewfinder else 1.0)
@@ -79,7 +80,7 @@ func _physics_process(delta: float) -> void:
 		velocity.y -= 9.8 * delta
 	var dir := Vector3.ZERO
 	var speed := WALK
-	if input_enabled:
+	if input_enabled and not ignore_devices:
 		var v := Input.get_vector("move_left", "move_right", "move_forward", "move_back")
 		dir = (transform.basis * Vector3(v.x, 0, v.y))
 		if dir.length() > 1.0:

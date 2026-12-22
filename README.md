@@ -59,10 +59,14 @@ godot --path . -- --autotest     # scripted playthrough, screenshots in test_out
   sun / sky / fog shift, light and label hand-over, audio bus crossfade with a
   low-pass sweep, and collision recovery so the player is never left inside
   the new era's geometry.
-- Procedural audio (no audio files): city and Agora beds, a bouzouki-like
-  street musician who becomes a kithara player on the same corner, chisel
-  taps, swifts, footsteps that change with the ground, shutter, wind-up and
-  transition sounds.
+- Sixteen rigged people, eight per era, with motion-captured clips. The
+  people of 430 BCE wear original garments made for this project.
+- Real relief around Athens from open elevation data, photographed skies,
+  scanned stone, plaster and tile, trees, and museum scans (an Attic
+  amphora, a Corinthian helmet, Athena Giustiniani).
+- Field recordings: an Athens market, swifts, cicadas, doves, distant bells,
+  a stonemason, a lyre, footsteps on stone and earth. Only the bouzouki, the
+  wheel and the shutter are synthesised.
 - Story moment, Chapter I "The Boundary": Eleni's unfinished photograph
   No. 41, her chalk mark, rephotography with a live overlay and match score,
   and a finale where her print and yours develop into one image.
@@ -81,12 +85,12 @@ failure. Last run on this machine (Apple Silicon, Forward+, 1600x900):
 PASS  starts in the present day
 PASS  classical layer hidden while idle
 PASS  Eleni's photograph rendered
-PERF present-day street: 52.1 fps avg, 3079 draw calls, 4961 objects
+PERF present-day street: 81.1 fps avg, 2537 draw calls, 4986 objects
 PASS  era switched to 430 BCE
 PASS  collision recovery triggered inside the altar wall
 PASS  player is clear of classical geometry
 PASS  present-day layer hidden after transition
-PERF classical street: 50.1 fps avg, 1066 draw calls, 3018 objects
+PERF classical street: 76.6 fps avg, 936 draw calls, 3501 objects
 PASS  discovery recorded in the journal
 PASS  viewfinder alignment over threshold
 PASS  photograph saved
@@ -96,16 +100,20 @@ PASS  wheel turns back to the present
 AUTOTEST PASS: 13 passed, 0 failed
 ```
 
-The frame rate is measured with vsync on; it is a smoke number, not a
-profile. The present-day street is draw-call heavy (see Known limitations).
+The frame rate is measured with vsync off at one viewpoint per era on an
+Apple M4; it is a smoke number, not a profile.
 
 ## Known limitations
 
-- All geometry is procedural blockout built from primitives plus one
-  procedural surface shader. It has a consistent look, but it is greybox-plus,
-  not final environment art. People are faceless stylised figures.
-- The present day issues ~3,000 draw calls; facade pieces should be merged per
-  building or moved to MultiMesh before the district grows.
+- Buildings are simple shapes with scanned surfaces, not modelled
+  architecture. The Parthenon is a simplified model. The scooters and
+  the instruments are simple geometry, and the cat is a tinted statue scan
+  that does not move.
+- Garments are rigid at the hem and hands do not finger the strings.
+- The helmet and amphora are real objects but older than 430 BCE (c. 625-550
+  and 515-510 BCE).
+- The present day issues about 2,500 draw calls; facade pieces should be
+  merged per building before the district grows.
 - Typography uses macOS system fonts (Iowan Old Style, Avenir Next) through
   SystemFont with fallbacks; other platforms will fall back to their serif /
   sans.
@@ -124,10 +132,18 @@ scripts/main.gd            composition root, input map, post-process hook
 scripts/world/district.gd  both eras of the street, toggles, ambient motion
 scripts/chronos/           wheel state machine, sky/sun/fog per era
 scripts/player/player.gd   first-person photographer
-scripts/audio/             offline synthesis and the two soundscapes
+scripts/audio/             the two soundscapes and the synthesised sounds
 scripts/ui/hud.gd          dial, viewfinder, subtitles, photo card, journal
 scripts/story/story.gd     Chapter I, interactions, rephotography
 scripts/autotest.gd        scripted playthrough
 shaders/                   era surface, transition ripple, photo print
+assets/                    models, people, surfaces, skies, sounds, terrain
+tools/                     how each asset was converted from its source
 docs/                      architecture, history notes, decisions, roadmap
 ```
+
+## Credits
+
+Every third-party asset, its creator and its licence are in `ATTRIBUTIONS.md`
+and `ASSET_MANIFEST.json`. What could not be obtained is in
+`MISSING_ASSETS.md`.

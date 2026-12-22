@@ -4,6 +4,7 @@
 extends Node
 
 const S := preload("res://scripts/audio/synth.gd")
+const DIR := "res://assets/audio/"
 const D := preload("res://scripts/world/district.gd")
 
 var bus_modern := 0
@@ -13,13 +14,11 @@ var _lp_modern: AudioEffectLowPassFilter
 var _lp_classical: AudioEffectLowPassFilter
 var _streams := {}
 var _pool: Array[AudioStreamPlayer] = []
-var _swift: AudioStreamPlayer3D
-var _swift_timer := 4.0
-var _player: Node3D
+var _bells: AudioStreamPlayer3D
+var _bell_timer := 35.0
 
 
-func setup(player: Node3D) -> void:
-	_player = player
+func setup(_player: Node3D) -> void:
 	bus_modern = _bus("Modern")
 	bus_classical = _bus("Classical")
 	bus_sfx = _bus("SFX")
@@ -34,27 +33,30 @@ func setup(player: Node3D) -> void:
 	_streams.sweep_1 = S.to_wav(S.sweep(true), false)
 	_streams.sweep_0 = S.to_wav(S.sweep(false), false)
 	_streams.chime = S.to_wav(S.chime(), false)
-	_streams.step_stone = S.to_wav(S.step(true), false)
-	_streams.step_earth = S.to_wav(S.step(false), false)
-	_streams.swift = S.to_wav(S.swift_call(), false)
+	_streams.step_stone = _variants("step_stone", 5)
+	_streams.step_earth = _variants("step_earth", 6)
 
-	_bed(S.to_wav(S.city_bed(9.0), true), "Modern", -12.0)
-	_bed(S.to_wav(S.ancient_bed(9.0), true), "Classical", -11.0)
-	_emitter(S.to_wav(S.bouzouki_phrase(), true), "Modern", D.MUSICIAN_POS + Vector3(0, 1.2, 0), -4.0)
-	_emitter(S.to_wav(S.lyre_phrase(), true), "Classical", D.MUSICIAN_POS + Vector3(0, 1.2, 0), -3.0)
-	_emitter(S.to_wav(S.chisel_loop(7.0), true), "Classical", D.WORKSHOP_POS + Vector3(-1, 1.0, -1.6), -10.0)
+	# Field recordings (CC0, see ATTRIBUTIONS.md). The present is Athens' own
+	# central market. No recording with speech, bells or engines goes on the
+	# Classical bus.
+	var music := D.MUSICIAN_POS + Vector3(0, 1.2, 0)
+	_bed(_loop("market_athens.ogg"), "Modern", -9.0)
+	_bed(_loop("swifts.ogg"), "Modern", -10.0)
+	_emitter(_loop("pigeons.ogg"), "Modern", Vector3(1, 0.3, -70), -4.0)
+	_emitter(S.to_wav(S.bouzouki_phrase(), true), "Modern", music, -4.0)
+	_bells = _emitter(load(DIR + "church_bells.wav"), "Modern", D.CHURCH_POS + Vector3(0, 10, 0), 2.0, 22.0, false)
+	_bed(_loop("swifts.ogg"), "Classical", -8.0, 21.0)
+	_bed(_loop("cicadas.ogg"), "Classical", -9.0)
+	_emitter(_loop("doves.ogg"), "Classical", Vector3(-9, 6, -30), -3.0)
+	_emitter(_loop("lyre.wav"), "Classical", music, 0.0)
+	_emitter(_loop("stonemason.wav"), "Classical", D.WORKSHOP_POS + Vector3(-1, 1.0, -1.6), -6.0)
+	_emitter(_loop("torch.ogg"), "Classical", D.ALTAR_POS + Vector3(0, 1.3, 0), -3.0, 2.5)
 
 	for i in 6:
 		var p := AudioStreamPlayer.new()
 		p.bus = "SFX"
 		add_child(p)
 		_pool.append(p)
-	_swift = AudioStreamPlayer3D.new()
-	_swift.stream = _streams.swift
-	_swift.bus = "SFX"
-	_swift.unit_size = 18.0
-	_swift.volume_db = -14.0
-	add_child(_swift)
 	set_mix(0.0)
 
 
@@ -68,25 +70,45 @@ func _bus(n: String) -> int:
 	return idx
 
 
-func _bed(stream: AudioStream, bus: String, db: float) -> void:
+func _loop(file: String) -> AudioStream:
+	var s: AudioStream = load(DIR + file)
+	if s is AudioStreamWAV:
+		s.loop_mode = AudioStreamWAV.LOOP_FORWARD
+		s.loop_end = int(s.get_length() * s.mix_rate)
+	else:
+		s.loop = true
+	return s
+
+
+## Several takes of one sound, never the same twice in a row.
+func _variants(name_: String, count: int) -> AudioStream:
+	var r := AudioStreamRandomizer.new()
+	r.playback_mode = AudioStreamRandomizer.PLAYBACK_RANDOM_NO_REPEATS
+	for i in count:
+		r.add_stream(i, load("%s%s_%d.wav" % [DIR, name_, i]))
+	return r
+
+
+func _bed(stream: AudioStream, bus: String, db: float, from: float = 0.0) -> void:
 	var p := AudioStreamPlayer.new()
 	p.stream = stream
 	p.bus = bus
 	p.volume_db = db
-	p.autoplay = true
 	add_child(p)
+	p.play(from)
 
 
-func _emitter(stream: AudioStream, bus: String, pos: Vector3, db: float) -> void:
+func _emitter(stream: AudioStream, bus: String, pos: Vector3, db: float, unit: float = 5.0, auto: bool = true) -> AudioStreamPlayer3D:
 	var p := AudioStreamPlayer3D.new()
 	p.stream = stream
 	p.bus = bus
 	p.volume_db = db
-	p.unit_size = 5.0
-	p.max_distance = 70.0
+	p.unit_size = unit
+	p.max_distance = unit * 14.0
 	p.position = pos
-	p.autoplay = true
+	p.autoplay = auto
 	add_child(p)
+	return p
 
 
 ## 0 = present day only, 1 = 430 BCE only. Equal-power crossfade.
@@ -134,10 +156,7 @@ func chime() -> void:
 
 
 func _process(delta: float) -> void:
-	_swift_timer -= delta
-	if _swift_timer <= 0.0 and _player != null:
-		_swift_timer = randf_range(3.5, 9.0)
-		var a := randf() * TAU
-		_swift.global_position = _player.global_position + Vector3(cos(a) * 14.0, randf_range(12.0, 22.0), sin(a) * 14.0)
-		_swift.pitch_scale = randf_range(0.9, 1.15)
-		_swift.play()
+	_bell_timer -= delta
+	if _bell_timer <= 0.0:
+		_bell_timer = randf_range(120.0, 240.0)
+		_bells.play()
