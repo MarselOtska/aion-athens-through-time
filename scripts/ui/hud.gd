@@ -81,11 +81,11 @@ func _ready() -> void:
 	prompt_label.set_anchors_preset(Control.PRESET_CENTER)
 	prompt_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	prompt_label.size = Vector2(600, 30)
-	prompt_label.position = Vector2(-300, 46)
+	_at(prompt_label, Vector2(-300, 46))
 
 	controls_label = _label(T.sans(), 13, Color(T.PARCHMENT, 0.7))
 	controls_label.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
-	controls_label.position = Vector2(40, -64)
+	_at(controls_label, Vector2(40, -64))
 	controls_label.text = "WASD walk   ·   Shift stroll faster   ·   hold T turn the wheel   ·   C camera   ·   E examine   ·   J journal   ·   F1 reduce motion"
 	_hud_items.append(controls_label)
 
@@ -105,7 +105,7 @@ func _ready() -> void:
 	subtitle_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	subtitle_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	subtitle_label.size = Vector2(1000, 90)
-	subtitle_label.position = Vector2(-500, -170)
+	_at(subtitle_label, Vector2(-500, -170))
 	subtitle_label.modulate.a = 0.0
 
 	fade_rect = ColorRect.new()
@@ -134,20 +134,20 @@ func _ready() -> void:
 	center_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	center_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	center_label.size = Vector2(980, 200)
-	center_label.position = Vector2(-490, -100)
+	_at(center_label, Vector2(-490, -100))
 	center_label.modulate.a = 0.0
 
 	title_label = _label(T.serif(), 120, T.PARCHMENT)
 	title_label.set_anchors_preset(Control.PRESET_CENTER)
 	title_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	title_label.size = Vector2(900, 150)
-	title_label.position = Vector2(-450, -150)
+	_at(title_label, Vector2(-450, -150))
 	title_label.modulate.a = 0.0
 	tagline_label = _label(T.sans(), 18, T.BRONZE_LIGHT)
 	tagline_label.set_anchors_preset(Control.PRESET_CENTER)
 	tagline_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	tagline_label.size = Vector2(900, 40)
-	tagline_label.position = Vector2(-450, 10)
+	_at(tagline_label, Vector2(-450, 10))
 	tagline_label.modulate.a = 0.0
 
 	flash_rect = ColorRect.new()
@@ -196,6 +196,16 @@ func _ready() -> void:
 	journal.add_child(journal_text)
 
 	set_hud_visible(false)
+
+
+## Offset from the control's anchor. `position` measures from the parent's
+## corner once the control is in the tree, whatever the anchor.
+func _at(c: Control, pos: Vector2) -> void:
+	var s := c.size
+	c.offset_left = pos.x
+	c.offset_top = pos.y
+	c.offset_right = pos.x + s.x
+	c.offset_bottom = pos.y + s.y
 
 
 func _label(font: Font, size: int, color: Color) -> Label:

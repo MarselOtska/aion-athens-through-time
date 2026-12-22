@@ -2,8 +2,9 @@
 ## the walk from Ermou/Monastiraki towards the Acropolis, in two eras that
 ## share one coordinate system.
 ##
-## Everything is authored here in code from primitives plus the procedural
-## era_surface shader, so the prototype carries no third-party assets.
+## Architecture is authored here in code and surfaced by era_surface. Trees,
+## people and props are scanned or rigged models placed through props.gd;
+## the Rock and the mountains come from terrain.gd.
 ## Layout reference (metres, -Z points roughly south-east towards the Rock):
 ##   street            x in [-4.5, 4.5], z from +14 to -55
 ##   square / agora    z from -55 to -96
@@ -12,6 +13,8 @@ extends Node3D
 
 const T := preload("res://scripts/tokens.gd")
 const M := preload("res://scripts/materials.gd")
+const Props := preload("res://scripts/world/props.gd")
+const Terrain := preload("res://scripts/world/terrain.gd")
 
 const MODERN := 0.0
 const CLASSICAL := 1.0
@@ -22,6 +25,7 @@ const HOROS_POS := Vector3(-3.9, 0.0, -26.0)
 const MUSICIAN_POS := Vector3(2.8, 0.0, -21.0)
 const ALTAR_POS := Vector3(0.0, 0.0, -3.0)
 const PANELS_POS := Vector3(-13.6, 0.54, -28.0)
+const CHURCH_POS := Vector3(-11.0, 0, -76.0)
 const WORKSHOP_POS := Vector3(8.0, 0.0, -23.0)
 const HILL_CENTER := Vector3(10.0, 0.0, -380.0)
 const HILL_TOP := 54.0
@@ -40,6 +44,9 @@ var safe_anchors := {
 	0: [Vector3(0, 0.05, 8), Vector3(0, 0.05, -40), Vector3(0, 0.05, -70)],
 	1: [Vector3(0, 0.05, 8), Vector3(1.5, 0.05, -30), Vector3(0, 0.05, -70)],
 }
+
+var _walkers: Array = []  # [{node, from, to, dir}]
+var _offset := 0.0
 
 var _rng := RandomNumberGenerator.new()
 var _time := 0.0
@@ -97,6 +104,17 @@ func _process(delta: float) -> void:
 		if l.visible:
 			var n := sin(_time * 9.0 + f.phase) * 0.5 + sin(_time * 23.0 + f.phase * 2.3) * 0.3 + sin(_time * 3.1 + f.phase) * 0.2
 			l.light_energy = f.base * (0.82 + 0.18 * n)
+	for w in _walkers:
+		var n: Node3D = w.node
+		if not n.is_visible_in_tree():
+			continue
+		n.position.z += w.dir * 1.3 * delta
+		if (n.position.z - w.to) * w.dir > 0.0:
+			var swap: float = w.from
+			w.from = w.to
+			w.to = swap
+			w.dir = -w.dir
+		n.rotation.y = lerp_angle(n.rotation.y, 0.0 if w.dir > 0.0 else PI, minf(1.0, delta * 3.0))
 	for a in animated:
 		var node: Node3D = a.node
 		if not node.is_visible_in_tree():
@@ -245,6 +263,94 @@ func label(parent: Node3D, text: String, pos: Vector3, yaw: float, era: float, c
 	return l
 
 
+## An invisible trunk- or body-sized obstacle.
+func _post(parent: Node3D, pos: Vector3, r: float, h: float, layer_bit: int) -> void:
+	var holder := Node3D.new()
+	holder.position = pos + Vector3(0, h * 0.5, 0)
+	parent.add_child(holder)
+	var c := CylinderShape3D.new()
+	c.radius = r
+	c.height = h
+	_collider(holder, c, layer_bit)
+
+
+func _person(name_: String, era: float, pos: Vector3, yaw: float, clip: String) -> Node3D:
+	_offset += 1.37
+	var parent := modern if era == MODERN else classical
+	var n := Props.person(parent, name_, era, pos, yaw, clip, _offset)
+	if clip != "walk":
+		_post(parent, pos, 0.28, 1.7, era_bit(era))
+	return n
+
+
+const SEAT_HIP := 0.55
+## Wrist targets per task, in metres from the point on the ground under the
+## hips: +X is the sitter's left, +Z is forward.
+const HOLD := {
+	"bouzouki": {"L": Vector3(0.38, 0.97, 0.25), "R": Vector3(-0.24, 0.84, 0.33), "at": Vector3(-0.08, 0.8, 0.24), "neck": Vector3(0.9, 0.4, 0.08)},
+	"lyre": {"L": Vector3(0.24, 0.88, 0.22), "R": Vector3(-0.04, 0.88, 0.4), "at": Vector3(0.13, 0.71, 0.29), "neck": Vector3(0.12, 1.0, 0.1)},
+	"pot": {"L": Vector3(0.17, 0.76, 0.46), "R": Vector3(-0.17, 0.76, 0.46)},
+}
+
+
+## Seats a person on a stool with both feet on the ground, and lets two-bone IK
+## bring the hands to what they are holding. Waits for the clip to be applied,
+## because the rest pose is standing.
+func _seat(who: Node3D, era: float, task: String, instrument: Node3D = null) -> void:
+	for i in 2:
+		await get_tree().process_frame
+	var sk: Skeleton3D = who.find_children("*", "Skeleton3D", true, false)[0]
+	var hip := sk.global_transform * sk.get_bone_global_pose(sk.find_bone("Bip01 Pelvis")).origin
+	who.position.y -= hip.y - SEAT_HIP
+	var stool := Props.place(modern if era == MODERN else classical, "wooden_stool_01", era, Vector3(hip.x, 0, hip.z), 20)
+	stool.scale.y = (SEAT_HIP - 0.09) / 0.44
+
+	var rig := Node3D.new()
+	who.add_child(rig)
+	rig.global_transform = Transform3D(who.global_basis.orthonormalized(), Vector3(hip.x, 0, hip.z))
+	var ik := TwoBoneIK3D.new()
+	sk.add_child(ik)
+	ik.setting_count = 4
+	var hold: Dictionary = HOLD[task]
+	var i := 0
+	for side: String in ["L", "R"]:
+		var x := 1.0 if side == "L" else -1.0
+		_limb(ik, i, side, ["UpperArm", "Forearm", "Hand"], _mark(rig, hold[side], "strum" if side == "R" else ""), _mark(rig, Vector3(x * 0.75, 0.6, -0.1)))
+		_limb(ik, i + 1, side, ["Thigh", "Calf", "Foot"], _mark(rig, Vector3(x * 0.15, 0.1, 0.42)), _mark(rig, Vector3(x * 0.25, 0.7, 1.4)))
+		i += 2
+	if instrument != null:
+		rig.add_child(instrument)
+		var up: Vector3 = hold.neck.normalized()
+		var out := (Vector3.BACK - up * up.z).normalized()
+		instrument.transform = Transform3D(Basis(up.cross(out), up, out), hold.at)
+
+
+func _mark(rig: Node3D, pos: Vector3, motion: String = "") -> Node3D:
+	var pivot := Node3D.new()
+	rig.add_child(pivot)
+	pivot.position = pos + Vector3(0, 0.3, 0)
+	var m := Node3D.new()
+	m.position.y = -0.3
+	pivot.add_child(m)
+	if motion != "":
+		_animate(pivot, motion)
+	return m
+
+
+func _limb(ik: TwoBoneIK3D, i: int, side: String, bones: Array, target: Node3D, pole: Node3D) -> void:
+	ik.set_root_bone_name(i, "Bip01 %s %s" % [side, bones[0]])
+	ik.set_middle_bone_name(i, "Bip01 %s %s" % [side, bones[1]])
+	ik.set_end_bone_name(i, "Bip01 %s %s" % [side, bones[2]])
+	ik.set_target_node(i, ik.get_path_to(target))
+	ik.set_pole_node(i, ik.get_path_to(pole))
+
+
+func _walker(name_: String, era: float, x: float, z_from: float, z_to: float) -> void:
+	var dir := signf(z_to - z_from)
+	var n := _person(name_, era, Vector3(x, 0, z_from), 0.0 if dir > 0.0 else 180.0, "walk")
+	_walkers.append({"node": n, "from": z_from, "to": z_to, "dir": dir})
+
+
 func light(parent: Node3D, pos: Vector3, color: Color, energy: float, rng_m: float, era: float, flicker: bool) -> OmniLight3D:
 	var l := OmniLight3D.new()
 	l.position = pos
@@ -359,30 +465,7 @@ func _build_shared() -> void:
 		shared.add_child(body)
 
 
-	# The Rock. Same limestone in both eras: steep sides, a flat top, the
-	# circuit wall on the rim and a raised outcrop carrying the temple.
-	var rock := M.make(SHARED, M.ROCK, Color("a99b86"), Color("7c6f5e"), 0.95)
-	var rock_dark := M.make(SHARED, M.ROCK, Color("8e8170"), Color("62584b"), 0.95)
-	var wall_stone := M.make(SHARED, M.PLASTER, Color("b7a98f"), Color("8f8270"), 0.95)
-	var scrub := M.make(SHARED, M.FOLIAGE, Color("4f5a36"), Color("6d7448"), 0.9)
-	cyl(shared, 70, 108, 56, HILL_CENTER + Vector3(0, HILL_TOP * 0.5 - 1.0, 0), rock, 0, 48)
-	box(shared, Vector3(96, 6.0, 46), Vector3(PARTHENON_POS.x, HILL_TOP + 3.0, PARTHENON_POS.z), rock_dark)
-	for i in 36:
-		var a := TAU * i / 36.0
-		var seg := Vector3(cos(a) * 68.5, HILL_TOP + 1.6, sin(a) * 68.5)
-		box(shared, Vector3(2.4, 3.2, 12.6), HILL_CENTER + seg, wall_stone, 0, Vector3(0, -rad_to_deg(a), 0))
-	for i in 7:
-		var a := TAU * i / 7.0 + 0.5
-		var r := 92.0 + _rng.randf_range(-6, 6)
-		ball(shared, 16, HILL_CENTER + Vector3(cos(a) * r, 8 + _rng.randf_range(-3, 4), sin(a) * r), rock_dark, Vector3(1.5, 0.8, 1.1))
-	for i in 22:
-		var a := TAU * i / 22.0
-		var r := 104.0 + _rng.randf_range(-6, 6)
-		ball(shared, 7, HILL_CENTER + Vector3(cos(a) * r, 2, sin(a) * r), scrub, Vector3(1.6, 0.7, 1.2))
-	# Ridge of Hymettus far behind, softened by aerial perspective.
-	var mtn := M.make(SHARED, M.ROCK, Color("8f8a86"), Color("77736f"), 1.0)
-	ball(shared, 400, Vector3(500, -250, -1300), mtn, Vector3(2.6, 1.0, 1.0))
-	ball(shared, 300, Vector3(-700, -200, -1200), mtn, Vector3(2.0, 0.9, 1.0))
+	Terrain.build(shared, HILL_CENTER, HILL_TOP, PARTHENON_POS)
 
 	# An old olive tree that stands in both eras: the player's anchor.
 	_olive(shared, Vector3(3.3, 0, -8.5), SHARED)
@@ -391,32 +474,12 @@ func _build_shared() -> void:
 
 
 func _olive(parent: Node3D, pos: Vector3, era: float) -> void:
-	var bark := M.make(era, M.WOOD, Color("5a4a3a"), Color("3d3229"), 0.95, 2.0)
-	var leaf := M.make(era, M.FOLIAGE, Color("7d8a5a"), Color("a9b08a"), 0.85)
-	var root := Node3D.new()
-	root.position = pos
-	parent.add_child(root)
-	cyl(root, 0.16, 0.32, 1.4, Vector3(0, 0.7, 0), bark, T.LAYER_SHARED, 10, Vector3(0, 0, 8))
-	cyl(root, 0.1, 0.17, 1.6, Vector3(-0.35, 1.9, 0.1), bark, 0, 8, Vector3(10, 0, 25))
-	cyl(root, 0.09, 0.15, 1.5, Vector3(0.35, 1.9, -0.1), bark, 0, 8, Vector3(-12, 0, -22))
-	ball(root, 1.0, Vector3(-0.8, 2.9, 0.2), leaf, Vector3(1.3, 0.75, 1.2))
-	ball(root, 1.1, Vector3(0.7, 3.0, -0.2), leaf, Vector3(1.2, 0.7, 1.3))
-	ball(root, 0.9, Vector3(0.0, 3.5, 0.3), leaf, Vector3(1.4, 0.6, 1.1))
-	_animate(root, "sway")
+	Props.place(parent, "island_tree_01", era, pos, 40.0, 0.85, "", 0.0, Color(0.95, 1.0, 0.88))
+	_post(parent, pos, 0.3, 2.0, T.LAYER_SHARED)
 
 
 func _cat(parent: Node3D, pos: Vector3, era: float) -> void:
-	var fur := M.make(era, M.PAINT, Color("c9773a"), Color("a65e2a"), 0.9)
-	var root := Node3D.new()
-	root.position = pos
-	root.rotation_degrees.y = 70
-	parent.add_child(root)
-	ball(root, 0.17, Vector3(0, 0.17, 0), fur, Vector3(1.0, 0.85, 1.6))
-	ball(root, 0.1, Vector3(0, 0.33, 0.22), fur)
-	prism(root, Vector3(0.06, 0.07, 0.03), Vector3(-0.05, 0.43, 0.22), fur)
-	prism(root, Vector3(0.06, 0.07, 0.03), Vector3(0.05, 0.43, 0.22), fur)
-	cyl(root, 0.02, 0.03, 0.35, Vector3(0.1, 0.06, -0.3), fur, 0, 6, Vector3(80, 30, 0))
-	_animate(root, "breathe")
+	Props.place(parent, "concrete_cat_statue", era, pos, 70.0, 1.15, "", 0.0, Color(0.62, 0.30, 0.12, 0.0))
 
 
 # ---------------------------------------------------------------------------
@@ -426,9 +489,9 @@ func _cat(parent: Node3D, pos: Vector3, era: float) -> void:
 func _build_modern() -> void:
 	var p := modern
 	var pavers := M.make(MODERN, M.PAVERS, Color("d8d2c6"), Color("b9b2a6"), 0.55, 1.0)
-	var square_pavers := M.make(MODERN, M.PAVERS, Color("cfc7b8"), Color("a69d8f"), 0.6, 0.8)
+	var square_pavers := M.make(MODERN, M.PAVERS, Color("cfc7b8"), Color("a69d8f"), 0.6, 1.0, Color.BLACK, 0.0, 0.0, "large_floor_tiles_02")
 	var asphalt := M.make(MODERN, M.ASPHALT, Color("3b3a38"), Color(0, 0, 0, 0), 0.9)
-	box(p, Vector3(700, 0.1, 700), Vector3(0, -0.07, 0), asphalt)
+	cyl(p, 720, 720, 0.1, Vector3(0, -0.07, 0), asphalt, 0, 96)
 	box(p, Vector3(9.2, 0.1, 72), Vector3(0, -0.04, -20), pavers)
 	box(p, Vector3(50, 0.1, 42), Vector3(0, -0.05, -76), square_pavers)
 
@@ -473,7 +536,7 @@ func _build_modern() -> void:
 		for i in 3:
 			_side_block(sx, -62.0 - i * 12.0)
 
-	_church(Vector3(-11.0, 0, -76.0))
+	_church(CHURCH_POS)
 	_kiosk(Vector3(3.2, 0, -4.5))
 	_cafe(Vector3(-3.0, 0, -36.0))
 	for z in [3.0, -30.0, -46.0]:
@@ -488,21 +551,31 @@ func _build_modern() -> void:
 	_bench(Vector3(-4, 0, -84), 90)
 
 	# People of today.
-	_figure(p, MODERN, Vector3(-2.3, 0, -34.8), 200, Color("2f4a6b"), Color("c8a589"), "modern")
-	_figure(p, MODERN, Vector3(-3.4, 0, -37.6), 20, Color("8b3a3a"), Color("a37b5d"), "modern")
-	_figure(p, MODERN, Vector3(4.0, 0, -5.5), 270, Color("4d5a3a"), Color("b48d6e"), "modern")
-	_figure(p, MODERN, Vector3(7.5, 0, -70), 160, Color("c9b28a"), Color("caa486"), "modern")
-	_figure(p, MODERN, Vector3(-6.0, 0, -64), 30, Color("37343a"), Color("9e7356"), "modern")
-	var musician := _figure(p, MODERN, MUSICIAN_POS, 250, Color("5b4636"), Color("b08463"), "modern")
-	_bouzouki(musician)
+	_person("m_kiosk", MODERN, Vector3(2.15, 0, -5.6), 250, "idle")
+	_person("m_blue", MODERN, Vector3(7.5, 0, -70), 40, "talk")
+	_person("f_pink", MODERN, Vector3(8.3, 0, -69), 220, "talk")
+	_walker("m_young", MODERN, -1.0, 11.0, -52.0)
+	_walker("f_hoodie", MODERN, 1.0, -92.0, -58.0)
+	var musician := _person("m_musician", MODERN, MUSICIAN_POS, 325, "sit")
+	_seat(musician, MODERN, "bouzouki", _bouzouki())
 	for i in 7:
 		var pg := Node3D.new()
 		pg.position = Vector3(_rng.randf_range(-6, 8), 0, _rng.randf_range(-62, -80))
 		pg.rotation.y = _rng.randf() * TAU
 		p.add_child(pg)
 		var grey := M.make(MODERN, M.PAINT, Color("7d7f86"), Color(0, 0, 0, 0), 0.8)
-		ball(pg, 0.09, Vector3(0, 0.1, 0), grey, Vector3(0.8, 0.8, 1.3))
-		var head := ball(pg, 0.05, Vector3(0, 0.19, 0.1), grey)
+		var dark := M.make(MODERN, M.PAINT, Color("3c4048"), Color(0, 0, 0, 0), 0.7)
+		var sheen := M.make(MODERN, M.PAINT, Color("3f5a52"), Color("5a3f58"), 0.35)
+		var coral := M.make(MODERN, M.PAINT, Color("a8503f"), Color(0, 0, 0, 0), 0.7)
+		var body := ball(pg, 0.07, Vector3(0, 0.115, 0), grey, Vector3(0.85, 0.85, 1.6))
+		body.rotation_degrees.x = -14
+		for sx: float in [-1.0, 1.0]:
+			ball(pg, 0.06, Vector3(sx * 0.038, 0.12, -0.03), dark, Vector3(0.45, 0.6, 1.7))
+			cyl(pg, 0.005, 0.005, 0.06, Vector3(sx * 0.022, 0.03, 0.01), coral, 0, 5)
+		box(pg, Vector3(0.05, 0.012, 0.11), Vector3(0, 0.1, -0.15), dark)
+		var head := ball(pg, 0.032, Vector3(0, 0.2, 0.095), sheen, Vector3(0.9, 1.0, 1.1))
+		ball(head, 0.036, Vector3(0, -0.045, -0.018), sheen, Vector3(0.85, 1.5, 0.95))
+		ball(head, 0.009, Vector3(0, -0.004, 0.038), dark, Vector3(0.7, 0.7, 1.8))
 		_animate(head, "peck")
 
 	# Eleni's chalk mark.
@@ -525,14 +598,13 @@ func _build_modern() -> void:
 	box(p, Vector3(0.36, 0.48, 0.28), HOROS_POS + Vector3(0, 0.22, 0), worn, T.LAYER_MODERN, Vector3(0, 0, -4))
 	label(p, "  ΟΡΟΣ", HOROS_POS + Vector3(0.19, 0.3, 0), 90, MODERN, Color(0.25, 0.22, 0.2, 0.45), 32, 0.0035, T.serif())
 
-	# Distant present-day city.
 	# Distant present-day city, batched into one MultiMesh per colour.
 	var whites := [Color("ece7dc"), Color("e2dacb"), Color("d6cfc2"), Color("efe9df")]
 	var groups := [[], [], [], []]
 	var count := 0
-	while count < 320:
-		var x := _rng.randf_range(-380, 380)
-		var z := _rng.randf_range(-560, 160)
+	while count < 1100:
+		var x := _rng.randf_range(-640, 640)
+		var z := _rng.randf_range(-660, 420)
 		if _reserved(x, z):
 			continue
 		var w := _rng.randf_range(10, 22)
@@ -541,13 +613,13 @@ func _build_modern() -> void:
 		count += 1
 	var unit := BoxMesh.new()
 	for g in 4:
-		_scatter(p, unit, groups[g], M.make(MODERN, M.PLASTER, whites[g], Color("c9bfae"), 0.9))
+		_scatter(p, unit, groups[g], M.make(MODERN, M.FACADE, whites[g], Color("c9bfae"), 0.9))
 
 
 func _reserved(x: float, z: float) -> bool:
 	if x > -32 and x < 32 and z > -108 and z < 24:
 		return true
-	return Vector2(x - HILL_CENTER.x, z - HILL_CENTER.z).length() < 125.0
+	return Vector2(x, z).length() > 700.0 or Terrain.rock_distance(x - HILL_CENTER.x, z - HILL_CENTER.z) < 126.0
 
 
 func _building(side: int, zc: float, w: float, floors: int, wall: Color, accent: Color, style: int, sign_text: String, studio: bool) -> void:
@@ -559,10 +631,9 @@ func _building(side: int, zc: float, w: float, floors: int, wall: Color, accent:
 	var out := -side  # direction towards the street
 	var wall_m := M.make(MODERN, M.PLASTER, wall, wall.darkened(0.18).lerp(Color("a3876c"), 0.5))
 	var trim := M.make(MODERN, M.PLASTER, wall.lightened(0.25), wall, 0.8)
-	var dark := M.make(MODERN, M.GLASS, Color("1e2427"), Color(0, 0, 0, 0), 0.1)
-	var lit := M.make(MODERN, M.GLASS, Color("3a2c1f"), Color(0, 0, 0, 0), 0.2, 1.0, Color("ffb46a"), 0.9)
+	var glass := M.make(MODERN, M.ROOM, Color("1e2427"), Color(0, 0, 0, 0), 0.05)
 	var shutter_cols := [Color("4f6b55"), Color("5d6f7d"), Color("7a4a35"), Color("6b6a4f")]
-	var shutter := M.make(MODERN, M.WOOD, shutter_cols[absi(int(zc)) % 4], shutter_cols[absi(int(zc)) % 4].darkened(0.3), 0.8, 2.0)
+	var shutter := M.make(MODERN, M.LOUVRE, shutter_cols[absi(int(zc)) % 4], shutter_cols[absi(int(zc)) % 4].darkened(0.3), 0.7)
 	var iron := M.make(MODERN, M.RAILING, Color("2a2a2a"), Color("6b4a32"), 0.6, 1.0, Color.BLACK, 0.0, 0.6)
 	var marble := M.make(MODERN, M.MARBLE, Color("e7e3da"), Color("bdb7ab"), 0.5)
 
@@ -576,11 +647,10 @@ func _building(side: int, zc: float, w: float, floors: int, wall: Color, accent:
 	# Ground floor shopfront.
 	var shop_w := w - 1.8
 	if studio:
-		var roll := M.make(MODERN, M.METAL, Color("8c8c86"), Color("7b5a3d"), 0.6, 1.0, Color.BLACK, 0.0, 0.5)
+		var roll := M.make(MODERN, M.LOUVRE, Color("8f918d"), Color("6f6a60"), 0.5, 1.0, Color.BLACK, 0.0, 0.4)
 		box(p, Vector3(0.08, 2.7, shop_w), Vector3(fx + out * 0.04, 1.45, zc), roll)
 	else:
-		var shop_lit := M.make(MODERN, M.GLASS, Color("2a2018"), Color(0, 0, 0, 0), 0.15, 1.0, Color("ffb46a"), 0.12)
-		box(p, Vector3(0.06, 2.6, shop_w), Vector3(fx + out * 0.03, 1.45, zc), shop_lit if _rng.randf() < 0.6 else dark)
+		box(p, Vector3(0.06, 2.6, shop_w), Vector3(fx + out * 0.03, 1.45, zc), glass)
 		var frame_m := M.make(MODERN, M.PAINT, Color("2b2622"), Color(0, 0, 0, 0), 0.6)
 		var mz := zc - shop_w * 0.5
 		while mz <= zc + shop_w * 0.5 + 0.01:
@@ -608,13 +678,10 @@ func _building(side: int, zc: float, w: float, floors: int, wall: Color, accent:
 			if _rng.randf() < 0.35:
 				_laundry(Vector3(fx + out * 0.8, f * fh + 1.9, zc), bw)
 			for k in 2:
-				var pot := M.make(MODERN, M.PAINT, Color("b5683c"), Color(0, 0, 0, 0), 0.9)
-				cyl(p, 0.16, 0.12, 0.3, Vector3(fx + out * 0.75, f * fh + 0.33, zc - bw * 0.3 + k * 0.5), pot, 0, 10)
-				ball(p, 0.2, Vector3(fx + out * 0.75, f * fh + 0.6, zc - bw * 0.3 + k * 0.5), M.make(MODERN, M.FOLIAGE, Color("4f6b3a"), Color("75944e")))
+				Props.place(p, "potted_plant_04", MODERN, Vector3(fx + out * 0.75, f * fh + 0.18, zc - bw * 0.3 + k * 0.5), k * 80.0, 1.7, "", 45.0)
 		for i in n:
 			var wz := zc - w * 0.5 + (i + 0.5) * spacing
-			var is_lit := _rng.randf() < 0.22
-			box(p, Vector3(0.06, 1.8, 0.95), Vector3(fx + out * 0.02, y, wz), lit if is_lit else dark)
+			box(p, Vector3(0.06, 1.8, 0.95), Vector3(fx + out * 0.02, y, wz), glass)
 			box(p, Vector3(0.16, 0.12, 1.2), Vector3(fx + out * 0.08, y + 0.98, wz), trim)
 			if style == 0:
 				prism(p, Vector3(1.3, 0.3, 0.14), Vector3(fx + out * 0.08, y + 1.2, wz), trim, Vector3(0, 90, 0))
@@ -641,7 +708,7 @@ func _building(side: int, zc: float, w: float, floors: int, wall: Color, accent:
 func _square_block(pos: Vector3, w: float, floors: int) -> void:
 	var h := floors * 3.3 + 0.8
 	var wall := M.make(MODERN, M.PLASTER, Color("e2cfa8"), Color("b9996e"))
-	var dark := M.make(MODERN, M.GLASS, Color("1e2427"), Color(0, 0, 0, 0), 0.1)
+	var dark := M.make(MODERN, M.ROOM, Color("1e2427"), Color(0, 0, 0, 0), 0.05)
 	box(modern, Vector3(w, h, 8), pos + Vector3(0, h * 0.5, 0), wall, T.LAYER_MODERN)
 	for f in floors:
 		for i in 3:
@@ -651,7 +718,7 @@ func _square_block(pos: Vector3, w: float, floors: int) -> void:
 func _side_block(sx: int, z: float) -> void:
 	var h := 3 * 3.3 + 0.8
 	var wall := M.make(MODERN, M.PLASTER, Color("d6b88f") if z > -70 else Color("cdb9a8"), Color("a88d6b"))
-	var dark := M.make(MODERN, M.GLASS, Color("1e2427"), Color(0, 0, 0, 0), 0.1)
+	var dark := M.make(MODERN, M.ROOM, Color("1e2427"), Color(0, 0, 0, 0), 0.05)
 	box(modern, Vector3(8, h, 11.5), Vector3(sx * 29.0, h * 0.5, z), wall, T.LAYER_MODERN)
 	for f in 3:
 		for i in 3:
@@ -678,46 +745,49 @@ func _kiosk(pos: Vector3) -> void:
 	var green := M.make(MODERN, M.PAINT, Color("3f5f48"), Color(0, 0, 0, 0), 0.6)
 	box(p, Vector3(1.4, 2.3, 1.7), pos + Vector3(0, 1.15, 0), green, T.LAYER_MODERN)
 	box(p, Vector3(1.9, 0.08, 2.2), pos + Vector3(0, 2.4, 0), M.make(MODERN, M.METAL, Color("c9c2b0"), Color(0, 0, 0, 0), 0.5))
-	var cols := [Color("c43d3d"), Color("e8c547"), Color("3c6fb0"), Color("f1efe9"), Color("2f8f6b")]
-	for i in 12:
-		box(p, Vector3(0.03, 0.28, 0.2), pos + Vector3(-0.72, 0.9 + (i / 4) * 0.33, -0.5 + (i % 4) * 0.33), M.make(MODERN, M.PAINT, cols[i % cols.size()], Color(0, 0, 0, 0), 0.5))
-	label(p, "ΤΥΠΟΣ", pos + Vector3(-0.72, 2.1, 0), -90, MODERN, Color("f1e6c8"), 48, 0.004)
+	var goods := M.make(MODERN, M.GOODS, Color.WHITE)
+	var glass := M.make(MODERN, M.ROOM, Color("1e2427"), Color(0, 0, 0, 0), 0.05)
+	var canvas := M.make(MODERN, M.STRIPES, Color("2f6b4c"), Color("e9e0cc"), 0.9, 2.2)
+	# Serving hatch over a counter, press on racks to either side and round the ends.
+	box(p, Vector3(0.04, 0.8, 0.9), pos + Vector3(-0.71, 1.55, 0), glass)
+	box(p, Vector3(0.35, 0.05, 1.7), pos + Vector3(-0.8, 1.1, 0), M.make(MODERN, M.METAL, Color("9a978f"), Color(0, 0, 0, 0), 0.4, 1.0, Color.BLACK, 0.0, 0.7))
+	box(p, Vector3(0.12, 0.78, 1.66), pos + Vector3(-0.76, 0.62, 0), goods)
+	for sz: float in [-1.0, 1.0]:
+		box(p, Vector3(0.06, 0.8, 0.36), pos + Vector3(-0.72, 1.55, sz * 0.66), goods)
+		box(p, Vector3(1.2, 1.5, 0.1), pos + Vector3(0, 1.2, sz * 0.88), goods)
+		box(p, Vector3(1.5, 0.04, 0.7), pos + Vector3(0, 2.3, sz * 1.2), canvas, 0, Vector3(sz * 18.0, 0, 0))
+	box(p, Vector3(0.9, 0.04, 2.0), pos + Vector3(-1.1, 2.28, 0), canvas, 0, Vector3(0, 0, 16))
+	label(p, "ΤΥΠΟΣ", pos + Vector3(-0.96, 2.42, 0), -90, MODERN, Color("f1e6c8"), 48, 0.004)
 
 
 func _cafe(pos: Vector3) -> void:
 	var p := modern
 	var metal := M.make(MODERN, M.METAL, Color("3c3a37"), Color(0, 0, 0, 0), 0.5, 1.0, Color.BLACK, 0.0, 0.6)
-	var top := M.make(MODERN, M.MARBLE, Color("ebe7df"), Color("c8c2b6"), 0.4)
-	var chair := M.make(MODERN, M.WOOD, Color("6b4a32"), Color("4b3223"), 0.8, 3.0)
-	var umbrella := M.make(MODERN, M.PAINT, Color("ece3cf"), Color(0, 0, 0, 0), 0.9)
+	var cup := M.make(MODERN, M.PAINT, Color("f2efe8"), Color(0, 0, 0, 0), 0.25)
+	var umbrella := M.make(MODERN, M.STRIPES, Color("ece3cf"), Color("d9cdb2"), 0.9)
 	for i in 3:
 		var c := pos + Vector3(0.6 * (i % 2), 0, -i * 2.6)
-		cyl(p, 0.35, 0.35, 0.04, c + Vector3(0, 0.74, 0), top, 0, 16)
-		cyl(p, 0.03, 0.03, 0.72, c + Vector3(0, 0.36, 0), metal, T.LAYER_MODERN, 6)
-		for k in 2:
-			var cz := c + Vector3(0, 0, -0.6 if k == 0 else 0.6)
-			box(p, Vector3(0.42, 0.04, 0.42), cz + Vector3(0, 0.45, 0), chair)
-			box(p, Vector3(0.42, 0.45, 0.04), cz + Vector3(0, 0.7, (-0.21 if k == 0 else 0.21)), chair)
-		# Coffee cups and a glass of water.
-		cyl(p, 0.04, 0.035, 0.07, c + Vector3(0.1, 0.8, 0.05), top, 0, 8)
-		cyl(p, 0.035, 0.03, 0.12, c + Vector3(-0.12, 0.82, -0.05), M.make(MODERN, M.GLASS, Color("9fb8c0"), Color(0, 0, 0, 0), 0.05), 0, 8)
-	cyl(p, 0.025, 0.025, 2.4, pos + Vector3(0.3, 1.2, -2.6), metal, 0, 6)
-	cyl(p, 0.0, 1.6, 0.5, pos + Vector3(0.3, 2.45, -2.6), umbrella, 0, 16)
+		Props.place(p, "outdoor_table_chair_set_01", MODERN, c)
+		_post(p, c, 0.4, 0.8, T.LAYER_MODERN)
+		cyl(p, 0.04, 0.03, 0.06, c + Vector3(0.1, 0.76, 0.05), cup, 0, 16)
+		cyl(p, 0.065, 0.05, 0.012, c + Vector3(0.1, 0.735, 0.05), cup, 0, 16)
+	_person("m_elder", MODERN, pos + Vector3(0, 0, -0.58), 0, "sit")
+	_person("f_violet", MODERN, pos + Vector3(0.6, 0, -2.6 + 0.58), 180, "sit")
+	cyl(p, 0.025, 0.025, 2.5, pos + Vector3(-0.5, 1.25, -1.4), metal, 0, 8)
+	cyl(p, 0.02, 1.7, 0.5, pos + Vector3(-0.5, 2.55, -1.4), umbrella, 0, 8)
 
 
 func _orange_tree(pos: Vector3) -> void:
 	var p := modern
 	var planter := M.make(MODERN, M.MARBLE, Color("d9d3c7"), Color("aaa396"), 0.7)
-	var bark := M.make(MODERN, M.WOOD, Color("4a3b2d"), Color("2f251c"), 0.95, 2.0)
-	var leaf := M.make(MODERN, M.FOLIAGE, Color("2f4a26"), Color("4c6b33"), 0.85)
+	var soil := M.make(MODERN, M.EARTH, Color("5a4632"), Color("46362a"), 1.0)
 	var fruit := M.make(MODERN, M.PAINT, Color("e8892a"), Color(0, 0, 0, 0), 0.6)
 	box(p, Vector3(1.0, 0.45, 1.0), pos + Vector3(0, 0.22, 0), planter, T.LAYER_MODERN)
-	cyl(p, 0.07, 0.1, 1.7, pos + Vector3(0, 1.2, 0), bark, 0, 8)
-	var crown := ball(p, 1.05, pos + Vector3(0, 2.6, 0), leaf, Vector3(1.0, 0.9, 1.0))
-	_animate(crown, "sway")
-	for i in 7:
-		var a := TAU * i / 7.0
-		ball(p, 0.07, pos + Vector3(cos(a) * 0.85, 2.4 + sin(i * 1.7) * 0.4, sin(a) * 0.85), fruit)
+	box(p, Vector3(0.84, 0.02, 0.84), pos + Vector3(0, 0.455, 0), soil)
+	Props.place(p, "tree_small_02", MODERN, pos + Vector3(0, 0.42, 0), pos.z * 37.0, 0.62)
+	for i in 14:
+		var a := i * 2.4
+		ball(p, 0.04, pos + Vector3(cos(a) * 0.62, 2.45 + sin(i * 1.7) * 0.35, sin(a) * 0.62), fruit)
 
 
 func _scooter(pos: Vector3, yaw: float) -> void:
@@ -737,28 +807,48 @@ func _scooter(pos: Vector3, yaw: float) -> void:
 
 
 func _bench(pos: Vector3, yaw: float) -> void:
-	var wood := M.make(MODERN, M.WOOD, Color("8a6a48"), Color("5e4630"), 0.8, 3.0)
-	var root := Node3D.new()
-	root.position = pos
-	root.rotation_degrees.y = yaw
-	modern.add_child(root)
-	box(root, Vector3(1.8, 0.06, 0.45), Vector3(0, 0.45, 0), wood, T.LAYER_MODERN)
-	box(root, Vector3(1.8, 0.4, 0.05), Vector3(0, 0.7, -0.22), wood)
+	Props.place(modern, "painted_wooden_bench", MODERN, pos, yaw, 1.2)
+	_post(modern, pos, 0.45, 0.8, T.LAYER_MODERN)
 
 
 func _bougainvillea(pos: Vector3, side: int) -> void:
-	var bloom := M.make(MODERN, M.FOLIAGE, Color("b0246a"), Color("d6438a"), 0.8)
-	var leaf := M.make(MODERN, M.FOLIAGE, Color("35532c"), Color("4f6e35"), 0.85)
+	# Shrub scans tinted to the colour of the bracts, spilling over the rail.
 	for i in 6:
 		var o := Vector3(-side * _rng.randf_range(0.0, 0.3), _rng.randf_range(-1.2, 0.3), _rng.randf_range(-0.8, 0.8))
-		ball(modern, _rng.randf_range(0.22, 0.42), pos + o, bloom if i % 3 != 0 else leaf, Vector3(0.7, 1.0, 1.0))
+		var s := _rng.randf_range(0.5, 0.85)
+		Props.place(modern, "shrub_02", MODERN, pos + o - Vector3(0, 0.4, 0), i * 67.0, s, "shrub_02_d",
+				60.0, Color(0.62, 0.05, 0.27, 0.0) if i % 3 != 0 else Color.WHITE)
 
 
 func _laundry(pos: Vector3, span: float) -> void:
 	var cols := [Color("f1efe9"), Color("6f8fb8"), Color("d9a441"), Color("c75b4a")]
 	cyl(modern, 0.006, 0.006, span - 0.4, pos, M.make(MODERN, M.PAINT, Color("dddddd"), Color(0, 0, 0, 0)), 0, 4, Vector3(90, 0, 0))
 	for i in 4:
-		box(modern, Vector3(0.02, _rng.randf_range(0.4, 0.7), _rng.randf_range(0.3, 0.6)), pos + Vector3(0, -0.3, -span * 0.3 + i * span * 0.18), M.make(MODERN, M.PAINT, cols[i], Color(0, 0, 0, 0), 0.95))
+		var cloth := MeshInstance3D.new()
+		cloth.mesh = _cloth(_rng.randf_range(0.45, 0.75), _rng.randf_range(0.5, 0.85), i * 1.7)
+		cloth.material_override = M.make(MODERN, M.STRIPES, cols[i], cols[i], 0.95)
+		cloth.position = pos + Vector3(0, 0, -span * 0.3 + i * span * 0.18)
+		modern.add_child(cloth)
+
+
+## A hanging two-sided cloth in the YZ plane, folds deepening towards the hem.
+func _cloth(w: float, h: float, phase: float) -> ArrayMesh:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var n := 14
+	var pt := func(i: int, j: int, side: float) -> Vector3:
+		var u := i / float(n)
+		var v := j / 4.0
+		return Vector3(sin(u * 15.0 + phase) * 0.045 * (0.25 + v) + side * 0.004, -v * h - 0.03 * sin(u * 5.0 + phase) * v, (u - 0.5) * w * (1.0 - 0.06 * v))
+	for side: float in [1.0, -1.0]:
+		st.set_smooth_group(0 if side > 0.0 else 1)
+		for i in n:
+			for j in 4:
+				var q := [pt.call(i, j, side), pt.call(i + 1, j, side), pt.call(i + 1, j + 1, side), pt.call(i, j + 1, side)]
+				for k: int in ([0, 1, 2, 0, 2, 3] if side < 0.0 else [0, 2, 1, 0, 3, 2]):
+					st.add_vertex(q[k])
+	st.generate_normals()
+	return st.commit()
 
 
 func _wall_lamps_modern() -> void:
@@ -774,12 +864,10 @@ func _wall_lamps_modern() -> void:
 
 
 func _square_lamps() -> void:
-	var metal := M.make(MODERN, M.METAL, Color("2b2a28"), Color(0, 0, 0, 0), 0.5, 1.0, Color.BLACK, 0.0, 0.6)
-	var glow := M.make(MODERN, M.GLASS, Color("fff0d0"), Color(0, 0, 0, 0), 0.3, 1.0, Color("ffd9a8"), 3.0)
-	for pos in [Vector3(-8, 0, -60), Vector3(9, 0, -62), Vector3(-2, 0, -88), Vector3(12, 0, -86)]:
-		cyl(modern, 0.06, 0.09, 4.2, pos + Vector3(0, 2.1, 0), metal, T.LAYER_MODERN, 8)
-		ball(modern, 0.22, pos + Vector3(0, 4.35, 0), glow)
-		light(modern, pos + Vector3(0, 4.0, 0), Color("ffd9a8"), 1.8, 12.0, MODERN, false)
+	for pos: Vector3 in [Vector3(-8, 0, -60), Vector3(9, 0, -62), Vector3(-2, 0, -88), Vector3(12, 0, -86)]:
+		Props.place(modern, "street_lamp_01", MODERN, pos)
+		_post(modern, pos, 0.15, 3.0, T.LAYER_MODERN)
+		light(modern, pos + Vector3(0, 3.5, 0), Color("ffd9a8"), 1.8, 12.0, MODERN, false)
 
 
 # ---------------------------------------------------------------------------
@@ -789,9 +877,7 @@ func _square_lamps() -> void:
 func _build_classical() -> void:
 	var p := classical
 	var earth := M.make(CLASSICAL, M.EARTH, Color("9e7d57"), Color("7b5f41"), 0.95, 1.0)
-	var way := M.make(CLASSICAL, M.EARTH, Color("bba07a"), Color("8f7659"), 0.95, 1.0)
-	box(p, Vector3(700, 0.1, 700), Vector3(0, -0.07, 0), earth)
-	box(p, Vector3(8.5, 0.1, 140), Vector3(0.8, -0.045, -40), way, 0, Vector3(0, 5, 0))
+	cyl(p, 720, 720, 0.1, Vector3(0, -0.07, 0), earth, 0, 96)
 
 	_stoa()
 	_altar_enclosure()
@@ -811,8 +897,9 @@ func _build_classical() -> void:
 	for pos in [Vector3(-9, 0, -64), Vector3(8, 0, -70), Vector3(-3, 0, -86), Vector3(14, 0, -88)]:
 		_plane_tree(pos)
 	for pos in [Vector3(-20, 0, -60), Vector3(20, 0, -92), Vector3(-18, 0, -92)]:
-		var c := ball(p, 1.0, pos + Vector3(0, 4.0, 0), M.make(CLASSICAL, M.FOLIAGE, Color("2c3d25"), Color("3f5530"), 0.9), Vector3(0.9, 4.0, 0.9))
-		_animate(c, "sway")
+		_cypress(pos)
+	_undergrowth()
+	_athena(Vector3(-4.5, 0, -57.5))
 
 	# Market stalls in the open Agora.
 	_stall(Vector3(5.5, 0, -62), 0)
@@ -827,22 +914,21 @@ func _build_classical() -> void:
 		light(p, tp + Vector3(-0.4, 0.4, 0), Color("ff9d4a"), 1.6, 8.0, CLASSICAL, true)
 
 	# People of 430 BCE.
-	var lyre_player := _figure(p, CLASSICAL, MUSICIAN_POS, 250, Color("d9ccb0"), Color("b08463"), "classical")
-	_lyre(lyre_player)
-	_figure(p, CLASSICAL, Vector3(-8.2, 0.54, -24.0), 100, Color("e8dfcb"), Color("a8805f"), "classical")
-	_figure(p, CLASSICAL, Vector3(-7.4, 0.54, -25.1), 290, Color("8a5a3c"), Color("9c7356"), "classical")
-	_figure(p, CLASSICAL, Vector3(4.6, 0, -61.5), 180, Color("b9884a"), Color("a37b5d"), "classical")
-	_figure(p, CLASSICAL, Vector3(-2.0, 0, -70.0), 40, Color("e3d7bc"), Color("b48d6e"), "classical")
-	var carrier := _figure(p, CLASSICAL, Vector3(3.6, 0, 2.0), 200, Color("9a4b38"), Color("b48d6e"), "classical")
-	var hydria := M.make(CLASSICAL, M.PAINT, Color("2a2420"), Color(0, 0, 0, 0), 0.5)
-	ball(carrier, 0.17, Vector3(0, 1.92, 0), hydria, Vector3(1.0, 1.2, 1.0))
+	var lyre_player := _person("c_lyre", CLASSICAL, MUSICIAN_POS, 325, "sit")
+	_seat(lyre_player, CLASSICAL, "lyre", _lyre())
+	_person("c_elder", CLASSICAL, Vector3(-8.2, 0.54, -24.0), 140, "talk")
+	_person("c_citizen", CLASSICAL, Vector3(-7.4, 0.54, -25.1), 325, "talk")
+	_person("c_merchant", CLASSICAL, Vector3(5.5, 0, -62.9), 0, "talk")
+	_person("c_woman", CLASSICAL, Vector3(-2.0, 0, -70.0), 40, "idle")
+	_person("c_carrier", CLASSICAL, Vector3(3.6, 0, 2.0), 200, "idle")
+	_walker("c_hoplite", CLASSICAL, 1.6, -52.0, -8.0)
 
 	# Distant ancient city: low houses with tiled roofs (two MultiMeshes).
 	var walls := []
 	var roofs := []
-	while walls.size() < 220:
-		var x := _rng.randf_range(-340, 340)
-		var z := _rng.randf_range(-540, 140)
+	while walls.size() < 620:
+		var x := _rng.randf_range(-560, 560)
+		var z := _rng.randf_range(-620, 380)
 		if _reserved(x, z):
 			continue
 		var w := _rng.randf_range(6, 12)
@@ -855,7 +941,7 @@ func _build_classical() -> void:
 	_scatter(p, PrismMesh.new(), roofs, M.make(CLASSICAL, M.TILES, Color("b05a32"), Color("7a6a4a"), 0.9, 0.6))
 
 	_parthenon(PARTHENON_POS)
-	_promachos(Vector3(-30, HILL_TOP, -336))
+	_promachos(Vector3(-34, HILL_TOP, -336))
 
 
 func _stoa() -> void:
@@ -866,8 +952,8 @@ func _stoa() -> void:
 	var z1 := -53.0
 	var zc := (z0 + z1) * 0.5
 	var length := z0 - z1
-	var poros := M.make(CLASSICAL, M.MARBLE, Color("e6dcc6"), Color("c4b494"), 0.7)
-	var column := M.make(CLASSICAL, M.FLUTES, Color("ece3cf"), Color("cdbb98"), 0.6)
+	var poros := M.make(CLASSICAL, M.MARBLE, Color("c7b38c"), Color("9c8259"), 0.8)
+	var column := M.make(CLASSICAL, M.FLUTES, Color("d0bf9b"), Color("a88f66"), 0.75)
 	var blue := M.make(CLASSICAL, M.PAINT, Color("1f3550"), Color(0, 0, 0, 0), 0.6)
 	var red := M.make(CLASSICAL, M.PAINT, Color("9a3523"), Color(0, 0, 0, 0), 0.6)
 	var tiles := M.make(CLASSICAL, M.TILES, Color("b45a30"), Color("7d6a4a"), 0.85, 1.0)
@@ -948,8 +1034,8 @@ func _altar_enclosure() -> void:
 	# placement on this street FICTIONAL.
 	var p := classical
 	var c := ALTAR_POS
-	var stone := M.make(CLASSICAL, M.MARBLE, Color("e9e1cf"), Color("c3b697"), 0.7)
-	var coping := M.make(CLASSICAL, M.MARBLE, Color("f1ebdd"), Color("d3c7ac"), 0.6)
+	var stone := M.make(CLASSICAL, M.MARBLE, Color("cdbf9f"), Color("a08d68"), 0.75)
+	var coping := M.make(CLASSICAL, M.MARBLE, Color("dccfb3"), Color("b3a180"), 0.7)
 	# 5 x 5 m parapet enclosure centred on the altar, open on the Way's axis.
 	for sx: float in [-1.0, 1.0]:
 		box(p, Vector3(0.35, 1.05, 5.0), c + Vector3(sx * 2.5, 0.525, 0), stone, T.LAYER_CLASSICAL)
@@ -1004,33 +1090,92 @@ func _workshop(pos: Vector3) -> void:
 	# A potter's yard: amphorae, a kiln, a workbench.
 	var p := classical
 	var clay := M.make(CLASSICAL, M.PAINT, Color("b8693b"), Color(0, 0, 0, 0), 0.85)
-	var black := M.make(CLASSICAL, M.PAINT, Color("231c17"), Color(0, 0, 0, 0), 0.5)
 	var wood := M.make(CLASSICAL, M.WOOD, Color("6b4a32"), Color("4b3223"), 0.8, 3.0)
 	for i in 6:
 		var a := Vector3(pos.x - 1.6 + (i % 3) * 0.55, 0, pos.z + 2.0 - (i / 3) * 0.6)
-		ball(p, 0.22, a + Vector3(0, 0.42, 0), clay if i % 2 == 0 else black, Vector3(1.0, 1.5, 1.0))
-		cyl(p, 0.05, 0.08, 0.25, a + Vector3(0, 0.85, 0), clay if i % 2 == 0 else black, 0, 8)
+		_amphora(p, a, i * 70.0, 1.0 + 0.12 * (i % 3), Color.WHITE if i % 2 == 0 else Color(1.35, 1.0, 0.8))
+	Props.place(p, "wicker_basket_01", CLASSICAL, pos + Vector3(-0.2, 0, 1.6), 30)
+	Props.place(p, "wooden_ladder", CLASSICAL, pos + Vector3(3.3, 0, 0.6), 90, 1.3)
 	ball(p, 1.2, pos + Vector3(1.6, 0, -2.0), M.make(CLASSICAL, M.PLASTER, Color("8e6a4b"), Color("5d4532"), 0.95), Vector3(1, 1.1, 1), true)
 	box(p, Vector3(0.8, 0.8, 2.0), pos + Vector3(-1.8, 0.4, -1.6), wood, T.LAYER_CLASSICAL)
-	cyl(p, 0.3, 0.3, 0.1, pos + Vector3(-1.8, 0.86, -1.4), clay, 0, 16)
-	_figure(p, CLASSICAL, pos + Vector3(-1.0, 0, -1.6), 270, Color("8c7a5c"), Color("9c7356"), "classical")
+	_amphora(p, pos + Vector3(-1.8, 0.8, -2.2), 10, 0.9, Color.WHITE)
+	# The potter at a low kick wheel, a fresh pot on its head.
+	var seat := pos + Vector3(-0.2, 0, -0.5)
+	_seat(_person("c_potter", CLASSICAL, seat, 270, "sit"), CLASSICAL, "pot")
+	cyl(p, 0.05, 0.07, 0.56, seat + Vector3(-0.62, 0.28, 0), wood, 0, 12)
+	cyl(p, 0.26, 0.26, 0.05, seat + Vector3(-0.62, 0.58, 0), wood, 0, 32)
+	cyl(p, 0.1, 0.07, 0.2, seat + Vector3(-0.62, 0.7, 0), clay, 0, 24)
 
 
 func _herm(pos: Vector3) -> void:
-	var stone := M.make(CLASSICAL, M.MARBLE, Color("ece4d2"), Color("cbbf9f"), 0.6)
-	var paint := M.make(CLASSICAL, M.PAINT, Color("6b3a24"), Color(0, 0, 0, 0), 0.7)
+	var stone := M.make(CLASSICAL, M.MARBLE, Color("d8cbae"), Color("ad9c78"), 0.7)
 	box(classical, Vector3(0.36, 1.3, 0.32), pos + Vector3(0, 0.65, 0), stone, T.LAYER_CLASSICAL)
-	ball(classical, 0.16, pos + Vector3(0, 1.48, 0), stone, Vector3(0.9, 1.1, 1.0))
-	ball(classical, 0.1, pos + Vector3(0, 1.36, 0.06), paint, Vector3(1.0, 1.2, 0.6))
+	# Bearded head under a pushed-back Corinthian helmet, as on strategos herms.
+	Props.override_all(Props.place(classical, "helmet", CLASSICAL, pos + Vector3(0, 1.45, 0), 0, 1.25), stone)
 
 
 func _plane_tree(pos: Vector3) -> void:
-	var bark := M.make(CLASSICAL, M.WOOD, Color("a39a85"), Color("6f6656"), 0.9, 1.5)
-	var leaf := M.make(CLASSICAL, M.FOLIAGE, Color("4a6331"), Color("6c8640"), 0.85)
-	cyl(classical, 0.28, 0.42, 5.0, pos + Vector3(0, 2.5, 0), bark, T.LAYER_CLASSICAL, 10)
-	for o in [Vector3(0, 6.2, 0), Vector3(1.8, 5.4, 0.6), Vector3(-1.6, 5.6, -0.8), Vector3(0.4, 5.2, 1.9)]:
-		var b := ball(classical, 2.4, pos + o, leaf, Vector3(1.2, 0.8, 1.1))
-		_animate(b, "sway")
+	Props.place(classical, "island_tree_01", CLASSICAL, pos, pos.x * 53.0, 1.65, "", 0.0, Color(0.85, 1.05, 0.7))
+	_post(classical, pos, 0.5, 3.0, T.LAYER_CLASSICAL)
+
+
+func _cypress(pos: Vector3) -> void:
+	# A column of shrub scans, narrowing to a point.
+	var xf := []
+	for i in 26:
+		var k := i / 25.0
+		var r := 0.55 * sin(PI * clampf(k * 0.85 + 0.15, 0.0, 1.0))
+		var a := i * 2.4
+		var s := 0.6 + 0.9 * sin(PI * clampf(k * 0.8 + 0.2, 0.0, 1.0))
+		xf.append(Transform3D(Basis(Vector3.UP, a).scaled(Vector3(s, s * 1.5, s)), pos + Vector3(cos(a) * r, k * 7.4, sin(a) * r)))
+	Props.scatter(classical, "shrub_02", CLASSICAL, xf, "shrub_02_b")
+
+
+## Dry grass, stones and low shrubs along the Way. Its own generator, so the
+## street layout never depends on it.
+func _undergrowth() -> void:
+	var r := RandomNumberGenerator.new()
+	r.seed = 1687
+	var sets := {"grass_medium_01_mid_a": [], "grass_medium_01_mid_c": [], "grass_medium_01_tall_b": []}
+	var keys: Array = sets.keys()
+	var stones := []
+	var shrubs := []
+	for i in 1500:
+		var x := r.randf_range(-23, 23)
+		var z := r.randf_range(-95, 15)
+		var on_way := absf(x - 0.8 + (z + 40.0) * -0.087) < 3.4
+		if z > -56.0 and (x < -4.6 or x > 5.2):
+			continue
+		if on_way and r.randf() < 0.96:
+			continue
+		if Vector2(x - ALTAR_POS.x, z - ALTAR_POS.z).length() < 4.2:
+			continue
+		var b := Basis(Vector3.UP, r.randf() * TAU).scaled(Vector3.ONE * r.randf_range(0.6, 1.3))
+		var t := Transform3D(b, Vector3(x, -0.01, z))
+		if i % 9 == 0:
+			stones.append(t.scaled_local(Vector3.ONE * 0.5))
+		elif i % 41 == 0:
+			shrubs.append(t)
+		else:
+			sets[keys[i % 3]].append(t)
+	for k: String in keys:
+		Props.scatter(classical, "grass_medium_01", CLASSICAL, sets[k], k, false)
+	Props.scatter(classical, "namaqualand_rocks_01", CLASSICAL, stones, "rocks_02_b")
+	Props.scatter(classical, "shrub_02", CLASSICAL, shrubs, "shrub_02_c")
+
+
+func _athena(pos: Vector3) -> void:
+	# Cast of the Athena Giustiniani type (SMK, CC0): a Roman copy of a Greek
+	# original of about 400 BCE. Its place here is FICTIONAL.
+	var stone := M.make(CLASSICAL, M.MARBLE, Color("d8cbae"), Color("ad9c78"), 0.7)
+	box(classical, Vector3(1.1, 0.2, 1.1), pos + Vector3(0, 0.1, 0), stone)
+	box(classical, Vector3(0.9, 1.1, 0.9), pos + Vector3(0, 0.75, 0), stone, T.LAYER_CLASSICAL)
+	Props.override_all(Props.place(classical, "athena", CLASSICAL, pos + Vector3(-0.4, 1.3, 0.27), 0, 1.5), stone)
+
+
+## Stands an amphora (origin mid-body) with its foot at `pos`.
+func _amphora(parent: Node3D, pos: Vector3, yaw: float, scl: float, tint: Color) -> void:
+	Props.place(parent, "amphora", CLASSICAL, pos + Vector3(0, 0.28 * scl, 0), yaw, scl, "", 0.0, tint)
 
 
 func _stall(pos: Vector3, yaw: float) -> void:
@@ -1045,61 +1190,65 @@ func _stall(pos: Vector3, yaw: float) -> void:
 			cyl(root, 0.05, 0.05, 2.3, Vector3(x, 1.15, zz), wood, 0, 6)
 	box(root, Vector3(2.5, 0.06, 1.8), Vector3(0, 2.35, 0), cloth, 0, Vector3(6, 0, 0))
 	box(root, Vector3(2.2, 0.8, 0.9), Vector3(0, 0.4, 0.2), wood, T.LAYER_CLASSICAL)
-	var goods := [Color("6c8640"), Color("c99a4b"), Color("8a2f2f"), Color("d9cba8")]
+	_amphora(root, Vector3(-0.85, 0.8, 0.1), 20, 0.85, Color.WHITE)
+	_amphora(root, Vector3(-0.45, 0.8, 0.3), 100, 0.75, Color(1.3, 1.0, 0.8))
+	Props.place(root, "wicker_basket_01", CLASSICAL, Vector3(0.15, 0.8, 0.2), 15)
+	Props.place(root, "wooden_crate_01", CLASSICAL, Vector3(0.75, 0, 1.0), 12)
+	for i in 9:
+		var a := i * 2.4
+		var r := 0.035 * sqrt(float(i))
+		Props.place(root, "food_pomegranate_01", CLASSICAL, Vector3(0.15 + cos(a) * r * 1.5, 0.88 + 0.05 * float(i > 5), 0.2 + sin(a) * r * 1.5), i * 40.0, 0.9)
 	for i in 5:
-		ball(root, 0.16, Vector3(-0.8 + i * 0.4, 0.92, 0.2), M.make(CLASSICAL, M.PAINT, goods[i % 4], Color(0, 0, 0, 0), 0.9), Vector3(1.2, 0.6, 1.2))
+		Props.place(root, "food_pomegranate_01", CLASSICAL, Vector3(0.6 + (i % 3) * 0.13, 0.8, 0.1 + (i / 3) * 0.14), i * 70.0)
+	_amphora(root, Vector3(-1.35, 0, 0.8), 0, 1.3, Color.WHITE)
 
 
-func _lyre(fig: Node3D) -> void:
-	var shell := M.make(CLASSICAL, M.PAINT, Color("6b4a2a"), Color(0, 0, 0, 0), 0.5)
-	var horn := M.make(CLASSICAL, M.PAINT, Color("e7dcc5"), Color(0, 0, 0, 0), 0.6)
+## Chelys: tortoise shell faced with hide, two curved horn arms, a yoke, seven gut strings.
+func _lyre() -> Node3D:
+	var shell := M.make(CLASSICAL, M.PAINT, Color("5a3d22"), Color("2f2013"), 0.4)
+	var hide := M.make(CLASSICAL, M.PAINT, Color("c9ad7f"), Color("a88a5c"), 0.8)
+	var horn := M.make(CLASSICAL, M.PAINT, Color("6d5236"), Color("3d2c1b"), 0.4)
+	var gut := M.make(CLASSICAL, M.PAINT, Color("d9c8a0"), Color(0, 0, 0, 0), 0.5)
 	var inst := Node3D.new()
-	inst.position = Vector3(0.12, 1.1, 0.25)
-	fig.add_child(inst)
-	ball(inst, 0.14, Vector3.ZERO, shell, Vector3(1.0, 1.0, 0.5))
-	cyl(inst, 0.015, 0.02, 0.45, Vector3(-0.1, 0.25, 0), horn, 0, 6, Vector3(0, 0, 14))
-	cyl(inst, 0.015, 0.02, 0.45, Vector3(0.1, 0.25, 0), horn, 0, 6, Vector3(0, 0, -14))
-	box(inst, Vector3(0.34, 0.03, 0.03), Vector3(0, 0.46, 0), horn)
-	_animate(inst, "strum")
+	ball(inst, 0.13, Vector3(0, 0, -0.02), shell, Vector3(1.0, 1.15, 0.5))
+	ball(inst, 0.12, Vector3(0, 0, 0.0), hide, Vector3(1.0, 1.15, 0.4))
+	for sx: float in [-1.0, 1.0]:
+		var prev := Vector3(sx * 0.07, 0.08, 0.0)
+		for k in range(1, 9):
+			var t := k / 8.0
+			var next := Vector3(sx * (0.07 + 0.1 * sin(t * PI * 0.8)), 0.08 + 0.36 * t, 0.03 * sin(t * PI))
+			_rod(inst, prev, next, 0.014 - 0.005 * t, horn)
+			prev = next
+	_rod(inst, Vector3(-0.17, 0.41, 0.01), Vector3(0.17, 0.41, 0.01), 0.009, horn)
+	for k in 7:
+		var x := (k - 3) * 0.014
+		_rod(inst, Vector3(x * 0.8, -0.07, 0.055), Vector3(x * 1.3, 0.41, 0.02), 0.0012, gut)
+	return inst
 
 
-func _bouzouki(fig: Node3D) -> void:
-	var body := M.make(MODERN, M.WOOD, Color("8a5a2c"), Color("5e3a1c"), 0.4, 4.0)
+## Trichordo: ribbed walnut bowl, spruce face, long fretted neck, headstock.
+func _bouzouki() -> Node3D:
+	var bowl := M.make(MODERN, M.WOOD, Color("5e3a1c"), Color("3a2210"), 0.3, 0.4)
+	var face := M.make(MODERN, M.WOOD, Color("c08a4a"), Color("a87238"), 0.35, 0.3)
+	var ebony := M.make(MODERN, M.PAINT, Color("231a14"), Color(0, 0, 0, 0), 0.4)
+	var steel := M.make(MODERN, M.METAL, Color("cfcbc0"), Color(0, 0, 0, 0), 0.3, 1.0, Color.BLACK, 0.0, 0.9)
 	var inst := Node3D.new()
-	inst.position = Vector3(0.05, 1.1, 0.24)
-	inst.rotation_degrees.z = 55
-	fig.add_child(inst)
-	ball(inst, 0.15, Vector3.ZERO, body, Vector3(1.0, 1.3, 0.55))
-	box(inst, Vector3(0.05, 0.6, 0.03), Vector3(0, 0.45, 0), body)
-	_animate(inst, "strum")
+	ball(inst, 0.14, Vector3(0, 0, -0.02), bowl, Vector3(0.95, 1.35, 0.75))
+	ball(inst, 0.135, Vector3(0, 0, 0.045), face, Vector3(0.95, 1.35, 0.12))
+	cyl(inst, 0.03, 0.03, 0.01, Vector3(0, 0.05, 0.06), ebony, 0, 20, Vector3(90, 0, 0))
+	box(inst, Vector3(0.036, 0.56, 0.022), Vector3(0, 0.44, 0.045), ebony)
+	box(inst, Vector3(0.055, 0.14, 0.018), Vector3(0, 0.78, 0.035), bowl, 0, Vector3(-12, 0, 0))
+	for k in 14:
+		box(inst, Vector3(0.036, 0.002, 0.003), Vector3(0, 0.7 - 0.5 * (1.0 - pow(0.93, k)), 0.057), steel)
+	for k in 6:
+		var x := (k - 2.5) * 0.005
+		_rod(inst, Vector3(x * 1.4, -0.1, 0.068), Vector3(x, 0.72, 0.06), 0.0008, steel)
+	return inst
 
 
-func _figure(parent: Node3D, era: float, pos: Vector3, yaw: float, cloth_c: Color, skin_c: Color, style: String) -> Node3D:
-	# Stylised blockout figures: readable silhouettes, no faces.
-	var root := Node3D.new()
-	root.position = pos
-	root.rotation_degrees.y = yaw
-	parent.add_child(root)
-	var cloth := M.make(era, M.PAINT, cloth_c, Color(0, 0, 0, 0), 0.9)
-	var skin := M.make(era, M.PAINT, skin_c, Color(0, 0, 0, 0), 0.7)
-	var hair := M.make(era, M.PAINT, Color("2b211b"), Color(0, 0, 0, 0), 0.8)
-	if style == "classical":
-		cyl(root, 0.19, 0.3, 1.3, Vector3(0, 0.65, 0), cloth, era_bit(era), 12)
-		cyl(root, 0.22, 0.19, 0.25, Vector3(0, 1.42, 0), cloth, 0, 12)
-		box(root, Vector3(0.46, 0.95, 0.06), Vector3(0.02, 1.05, 0.12), M.make(era, M.PAINT, cloth_c.darkened(0.25), Color(0, 0, 0, 0), 0.95), 0, Vector3(0, 0, 22))
-		cyl(root, 0.045, 0.05, 0.6, Vector3(-0.25, 1.2, 0), skin, 0, 6, Vector3(0, 0, -8))
-	else:
-		var trousers := M.make(era, M.PAINT, Color("2d2f36"), Color(0, 0, 0, 0), 0.9)
-		cyl(root, 0.07, 0.08, 0.86, Vector3(-0.1, 0.43, 0), trousers, era_bit(era), 8)
-		cyl(root, 0.07, 0.08, 0.86, Vector3(0.1, 0.43, 0), trousers, 0, 8)
-		cyl(root, 0.22, 0.18, 0.62, Vector3(0, 1.17, 0), cloth, 0, 12)
-		cyl(root, 0.045, 0.05, 0.6, Vector3(-0.27, 1.15, 0), cloth, 0, 6, Vector3(0, 0, -6))
-		cyl(root, 0.045, 0.05, 0.6, Vector3(0.27, 1.15, 0), cloth, 0, 6, Vector3(0, 0, 6))
-	ball(root, 0.06, Vector3(0, 1.56, 0), skin)
-	ball(root, 0.12, Vector3(0, 1.7, 0), skin, Vector3(0.9, 1.1, 1.0))
-	ball(root, 0.125, Vector3(0, 1.75, -0.02), hair, Vector3(0.95, 0.85, 1.0))
-	_animate(root, "breathe")
-	return root
+func _rod(parent: Node3D, a: Vector3, b: Vector3, r: float, mat: Material) -> void:
+	var c := cyl(parent, r, r, a.distance_to(b), (a + b) * 0.5, mat, 0, 6)
+	c.basis = Basis(Quaternion(Vector3.UP, (b - a).normalized()))
 
 
 func era_bit(era: float) -> int:
