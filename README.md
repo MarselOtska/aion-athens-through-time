@@ -1,5 +1,12 @@
 # AION - Athens Through Time
 
+Created by **[Marsel Otska](https://github.com/MarselOtska)**
+
+[Repository](https://github.com/MarselOtska/aion-athens-through-time) |
+[Screenshots](docs/screenshots) |
+[Asset credits](ATTRIBUTIONS.md) |
+[Roadmap](docs/ROADMAP.md)
+
 Walk through history. A first-person exploration prototype in Godot 4.8:
 one Athens street, present day and 430 BCE, in the same coordinates. Hold
 a bronze wheel and the city changes era in a wave that radiates from you.
@@ -143,6 +150,16 @@ docs/                      architecture, history notes, decisions, roadmap
 ```
 
 ## Credits
+
+Creator: [Marsel Otska](https://github.com/MarselOtska).
+
+The world is built with third-party work from these public sources:
+
+- [Poly Haven](https://polyhaven.com): models, surfaces and skies (CC0)
+- [Microsoft Rocketbox](https://github.com/microsoft/Microsoft-Rocketbox): characters and motion clips (MIT)
+- [Cleveland Museum of Art](https://www.clevelandart.org) and [SMK Open](https://open.smk.dk): scans of ancient objects (CC0)
+- [Tilezen terrain tiles](https://github.com/tilezen/joerd): elevation around Athens (open data, attribution required)
+- [Freesound](https://freesound.org): field recordings (CC0)
 
 Every third-party asset, its creator and its licence are in `ATTRIBUTIONS.md`
 and `ASSET_MANIFEST.json`. What could not be obtained is in
